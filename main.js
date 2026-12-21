@@ -231,12 +231,16 @@
   }
 
   /* -------------------------------------------------------------
-   * Procedural Web Audio Winter Soundscape (muted by default)
+   * Procedural Web Audio Winter Soundscape (enabled by default;
+   * unlocks seamlessly on first gesture when browser blocks autoplay)
    * ----------------------------------------------------------- */
   const sound = {
     ctx: null,
     master: null,
-    enabled: false,
+    enabled: true,
+    autoUnlockBound: false,
+    wxUnlockBound: false,
+    unlockHandler: null,
     musicTimer: null,
     noteIdx: 0,
     wipeGain: null,
@@ -258,6 +262,12 @@
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return false;
       this.ctx = new AC();
+      this.ctx.addEventListener('statechange', () => {
+        if (this.enabled && this.ctx && this.ctx.state === 'running') {
+          this.unbindAutoUnlock();
+          if (!this.musicTimer) this.startMusicBox();
+        }
+      });
       this.master = this.ctx.createGain();
       this.master.gain.value = 0.22;
       this.master.connect(this.ctx.destination);
@@ -285,6 +295,72 @@
       return true;
     },
 
+    tryAutoStart() {
+      if (!this.enabled) return;
+      btnAudio.setAttribute('aria-pressed', 'true');
+      if (!this.ensureContext()) {
+        this.enabled = false;
+        btnAudio.setAttribute('aria-pressed', 'false');
+        return;
+      }
+      if (this.ctx.state === 'running') {
+        this.unbindAutoUnlock();
+        if (!this.musicTimer) this.startMusicBox();
+      } else {
+        this.bindAutoUnlock();
+        this.ctx.resume().then(() => {
+          if (this.enabled && this.ctx && this.ctx.state === 'running') {
+            this.unbindAutoUnlock();
+            if (!this.musicTimer) this.startMusicBox();
+          }
+        }).catch(() => {});
+      }
+    },
+
+    bindAutoUnlock() {
+      if (!this.wxUnlockBound) {
+        this.wxUnlockBound = true;
+        document.addEventListener('WeixinJSBridgeReady', () => this.tryAutoStart(), { once: true });
+      }
+      if (this.autoUnlockBound) return;
+      this.autoUnlockBound = true;
+      this.unlockHandler = (ev) => {
+        if (!this.enabled) {
+          this.unbindAutoUnlock();
+          return;
+        }
+        // Let the user's first tap on the speaker button cleanly mute
+        if (ev && ev.target && ev.target.closest && ev.target.closest('#btn-audio')) {
+          return;
+        }
+        this.ensureContext();
+        if (this.ctx && this.ctx.state === 'running') {
+          this.unbindAutoUnlock();
+          if (!this.musicTimer) this.startMusicBox();
+        } else if (this.ctx) {
+          this.ctx.resume().then(() => {
+            if (this.enabled && this.ctx && this.ctx.state === 'running') {
+              this.unbindAutoUnlock();
+              if (!this.musicTimer) this.startMusicBox();
+            }
+          }).catch(() => {});
+        }
+      };
+      window.addEventListener('pointerdown', this.unlockHandler, { capture: true, passive: true });
+      window.addEventListener('touchstart', this.unlockHandler, { capture: true, passive: true });
+      window.addEventListener('keydown', this.unlockHandler, { capture: true, passive: true });
+    },
+
+    unbindAutoUnlock() {
+      if (!this.autoUnlockBound) return;
+      this.autoUnlockBound = false;
+      if (this.unlockHandler) {
+        window.removeEventListener('pointerdown', this.unlockHandler, { capture: true });
+        window.removeEventListener('touchstart', this.unlockHandler, { capture: true });
+        window.removeEventListener('keydown', this.unlockHandler, { capture: true });
+      }
+    },
+
     toggle() {
       if (!this.enabled) {
         if (!this.ensureContext()) {
@@ -293,11 +369,19 @@
         }
         this.enabled = true;
         btnAudio.setAttribute('aria-pressed', 'true');
-        this.startMusicBox();
+        this.unbindAutoUnlock();
+        if (this.ctx.state === 'running') {
+          this.startMusicBox();
+        } else {
+          this.ctx.resume().then(() => {
+            if (this.enabled && !this.musicTimer) this.startMusicBox();
+          }).catch(() => {});
+        }
         showToast('冬夜八音盒已开启');
       } else {
         this.enabled = false;
         btnAudio.setAttribute('aria-pressed', 'false');
+        this.unbindAutoUnlock();
         this.stopMusicBox();
         this.setWipeLevel(0);
       }
@@ -306,7 +390,7 @@
     startMusicBox() {
       this.stopMusicBox();
       const tick = () => {
-        if (!this.enabled || !this.ctx) return;
+        if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
         const freq = this.melody[this.noteIdx % this.melody.length];
         this.noteIdx++;
         if (freq > 0) this.playBellNote(freq, 0.085, 1.85);
@@ -323,7 +407,7 @@
     },
 
     playBellNote(freq, vol, dur) {
-      if (!this.ctx || !this.enabled) return;
+      if (!this.ctx || !this.enabled || this.ctx.state !== 'running') return;
       const now = this.ctx.currentTime;
       const osc1 = this.ctx.createOscillator();
       const osc2 = this.ctx.createOscillator();
@@ -363,7 +447,7 @@
     },
 
     playRevealChime() {
-      if (!this.enabled || !this.ctx) return;
+      if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
       const chord = [349.23, 440.00, 523.25, 659.25, 783.99];
       chord.forEach((f, i) => {
         setTimeout(() => this.playBellNote(f, 0.11, 2.4), i * 115);
@@ -371,7 +455,7 @@
     },
 
     playBreathWhoosh() {
-      if (!this.enabled || !this.ctx || !this.noiseBuffer) return;
+      if (!this.enabled || !this.ctx || !this.noiseBuffer || this.ctx.state !== 'running') return;
       const now = this.ctx.currentTime;
       const src = this.ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
@@ -392,7 +476,7 @@
     },
 
     playDropPlink() {
-      if (!this.enabled || !this.ctx) return;
+      if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
       const now = this.ctx.currentTime;
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
@@ -1208,6 +1292,7 @@
     };
     frostImg.src = (embedded && embedded.frost) ? embedded.frost : './assets/frost_overlay.jpg';
 
+    sound.tryAutoStart();
     requestAnimationFrame(loop);
   }
 
